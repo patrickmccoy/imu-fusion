@@ -93,7 +93,10 @@ TEST_CASE("estimates an injected gyro bias") {
     c.gyro_bias_rps = Vec3{0.8f * kDps, -0.5f * kDps, 1.0f * kDps};
     sim::Imu imu(c, Quat::from_euler(Euler{10 * kDps, -5 * kDps, 30 * kDps}));
     Mahony f(cfg48());
-    run(f, imu, 60.0f, 0.0f);
+    // x and y come from the accelerometer (time constant kp/ki = 20 s); z only from the
+    // magnetometer, deliberately slower (kp_mag/ki_mag = 100 s) so field distortion is not taken as
+    // bias. On the board the boot calibration leaves ~0.02 deg/s; this injects 50x that.
+    run(f, imu, 300.0f, 0.0f);
     const Vec3 err = f.state().gyro_bias_rps - c.gyro_bias_rps;
     INFO("bias error deg/s: " << err.x * kRadToDeg << " " << err.y * kRadToDeg << " " << err.z * kRadToDeg);
     REQUIRE(norm(err) * kRadToDeg < 0.1f);

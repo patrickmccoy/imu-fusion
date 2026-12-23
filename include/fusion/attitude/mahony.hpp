@@ -5,7 +5,8 @@
 //     only while |a| is within accel_gate of 1 g (so linear acceleration is not taken as tilt);
 //   - magnetometer: yaw only. The field is rotated into NED and its horizontal part compared
 //     with magnetic north, so the dip angle and magnetic disturbances never tilt the estimate.
-// Each correction is a rotation rate kp * error; ki integrates the errors into a gyro bias.
+// Each correction is a rotation rate kp * error; ki and ki_mag integrate the errors into a gyro
+// bias, only while the board turns slower than bias_freeze_rps.
 // Start-up: the average of the first accel_init_samples usable accelerometer samples sets roll and
 // pitch, then the average of the next mag_init_samples magnetometer samples sets yaw. Averaging
 // matters: one AK09916 sample is ~+-4 deg of heading noise, and with a 64 deg dip angle a tilt
@@ -24,7 +25,11 @@ public:
     struct Config {
         float kp_accel = 1.0f;         // rad/s per unit error (sin of the tilt error); ~1 s time constant
         float kp_mag = 0.5f;           // rad/s per unit heading error; ~2 s time constant
-        float ki = 0.05f;              // 1/s^2: gyro bias integration from both corrections
+        float ki = 0.05f;              // 1/s^2: gyro bias integration from the accelerometer error
+        float ki_mag = 0.005f;         // 1/s^2: the same from the magnetometer (yaw) error; smaller,
+                                       // because local field distortion would read as gyro bias
+        float bias_freeze_rps = 0.17f; // no bias learning while |rate| exceeds this (10 deg/s): during
+                                       // turns the errors reflect sensor scale and field distortion
         float accel_gate = 0.15f;      // use the accelerometer while ||a| - g| <= gate * g
         float mag_norm_uT = 0.0f;      // expected |m| (calibrated field); 0 disables the gate
         float mag_gate = 0.2f;         // use the magnetometer while ||m| - norm| <= gate * norm
@@ -48,6 +53,7 @@ public:
 private:
     void init_from_accel(const Vec3& a);
     void set_heading(const Vec3& m_ned);
+    void learn_bias(const Vec3& error, float ki, float dt);
     Vec3 heading_error_body(const Vec3& m_body) const;
 
     Config cfg_;

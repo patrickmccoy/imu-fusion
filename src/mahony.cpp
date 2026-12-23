@@ -60,6 +60,16 @@ void Mahony::set_heading(const Vec3& m_n) {
     st_.heading_valid = true;
 }
 
+void Mahony::learn_bias(const Vec3& error, float ki, float dt) {
+    if (ki <= 0.0f || norm(st_.rate_rps) > cfg_.bias_freeze_rps) {
+        return;
+    }
+    integral_ += error * (ki * dt);
+    integral_ = {clampf(integral_.x, cfg_.max_bias_rps), clampf(integral_.y, cfg_.max_bias_rps),
+                 clampf(integral_.z, cfg_.max_bias_rps)};
+    st_.gyro_bias_rps = -integral_;
+}
+
 Status Mahony::update_imu(const ImuSample& s) {
     if (!is_finite(s.accel_mps2) || !is_finite(s.gyro_rps)) {
         return Status::BadInput;
@@ -98,12 +108,8 @@ Status Mahony::update_imu(const ImuSample& s) {
         status = Status::Gated;
     }
 
-    if (cfg_.ki > 0.0f) {
-        integral_ += error * (cfg_.ki * dt);
-        integral_ = {clampf(integral_.x, cfg_.max_bias_rps), clampf(integral_.y, cfg_.max_bias_rps),
-                     clampf(integral_.z, cfg_.max_bias_rps)};
-    }
-    st_.gyro_bias_rps = -integral_;
+    st_.rate_rps = s.gyro_rps - st_.gyro_bias_rps;
+    learn_bias(error, cfg_.ki, dt);
     st_.rate_rps = s.gyro_rps - st_.gyro_bias_rps;
 
     const Vec3 omega = st_.rate_rps + error * cfg_.kp_accel;
@@ -145,12 +151,7 @@ Status Mahony::update_mag(const MagSample& s) {
     }
 
     const Vec3 error = heading_error_body(m);
-    if (cfg_.ki > 0.0f) {
-        integral_ += error * (cfg_.ki * dt);
-        integral_ = {clampf(integral_.x, cfg_.max_bias_rps), clampf(integral_.y, cfg_.max_bias_rps),
-                     clampf(integral_.z, cfg_.max_bias_rps)};
-        st_.gyro_bias_rps = -integral_;
-    }
+    learn_bias(error, cfg_.ki_mag, dt);
     st_.q_nb = (st_.q_nb * Quat::exp(error * (cfg_.kp_mag * dt))).normalized();
     return Status::Ok;
 }

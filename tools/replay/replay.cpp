@@ -8,7 +8,7 @@
 //
 // Options:
 //   --filter mahony        filter to run (only mahony so far)
-//   --kp X --ki X --kp-mag X   Mahony gains
+//   --kp X --ki X --kp-mag X --ki-mag X   Mahony gains
 //   --mag-norm X           expected |m| in uT for the magnetometer gate (0 = no gate)
 //   --no-mag               ignore the magnetometer
 //   --out FILE             output path instead of LOG_<filter>.csv
@@ -78,7 +78,7 @@ struct Stats {
 };
 
 int usage() {
-    std::fprintf(stderr, "usage: fusion-replay [--filter mahony] [--kp X] [--ki X] [--kp-mag X] "
+    std::fprintf(stderr, "usage: fusion-replay [--filter mahony] [--kp X] [--ki X] [--kp-mag X] [--ki-mag X] "
                          "[--mag-norm uT] [--no-mag] [--out FILE] LOG\n");
     return 2;
 }
@@ -97,6 +97,7 @@ int main(int argc, char** argv) {
         else if (a == "--kp" && (v = next())) cfg.kp_accel = std::strtof(v, nullptr);
         else if (a == "--ki" && (v = next())) cfg.ki = std::strtof(v, nullptr);
         else if (a == "--kp-mag" && (v = next())) cfg.kp_mag = std::strtof(v, nullptr);
+        else if (a == "--ki-mag" && (v = next())) cfg.ki_mag = std::strtof(v, nullptr);
         else if (a == "--mag-norm" && (v = next())) cfg.mag_norm_uT = std::strtof(v, nullptr);
         else if (a == "--out" && (v = next())) out = v;
         else if (a == "--no-mag") use_mag = false;

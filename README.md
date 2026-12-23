@@ -28,7 +28,7 @@ and `_mag_cal.csv` (calibrated, gyro bias removed).
 uv run tools/scripts/plot.py ../nucleo-imu-filter/logs/ref_still_mahony.csv  # -> .png
 ```
 
-`--kp`, `--ki`, `--kp-mag` set the Mahony gains, `--no-mag` ignores the magnetometer.
+`--kp`, `--ki`, `--kp-mag`, `--ki-mag` set the Mahony gains, `--no-mag` ignores the magnetometer.
 
 ## Layout
 
