@@ -26,6 +26,10 @@ struct AttitudeState {
     Vec3 rate_rps;            // bias-corrected body rates
     bool initialized = false;   // roll and pitch set from the accelerometer
     bool heading_valid = false; // yaw set from the magnetometer (else yaw is relative to start)
+    // 1-sigma uncertainties, from filters that keep a covariance (0 from those that do not):
+    float tilt_sigma_rad = 0.0f;     // of the down axis, about the horizontal axes combined
+    float heading_sigma_rad = 0.0f;  // about the vertical (nav z)
+    Vec3 gyro_bias_sigma_rps;
 };
 
 enum class Status : uint8_t {

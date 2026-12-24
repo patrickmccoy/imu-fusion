@@ -51,3 +51,17 @@ TEST_CASE("normalized keeps w non-negative") {
     REQUIRE(q.w >= 0.0f);
     REQUIRE(q.norm() == Approx(1.0f));
 }
+
+TEST_CASE("Mat3 helpers agree with the vector operations") {
+    const Quat q = Quat::from_euler(Euler{0.3f, -0.7f, 2.1f});
+    const Vec3 v{0.4f, -1.2f, 2.5f}, w{-0.9f, 0.1f, 0.6f};
+    const Mat3 r = q.to_matrix();
+    const Vec3 a = r * v, b = q.rotate(v);
+    REQUIRE(norm(a - b) < 1e-5f);
+    REQUIRE(norm(Mat3::skew(w) * v - cross(w, v)) < 1e-6f);
+    const Mat3 i = r * r.transposed();
+    for (int x = 0; x < 3; ++x)
+        for (int y = 0; y < 3; ++y) REQUIRE(std::fabs(i.m[x][y] - (x == y ? 1.0f : 0.0f)) < 1e-5f);
+    REQUIRE(norm(Mat3::outer(v, w) * v - v * dot(w, v)) < 1e-5f);
+    REQUIRE(norm((r - r) * v) == 0.0f);
+}

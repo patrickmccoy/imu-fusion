@@ -4,7 +4,8 @@ project(imu_fusion VERSION 0.1.0 LANGUAGES CXX)
 # The library sets no CPU or optimisation flags: the consuming project's toolchain decides those.
 add_library(imu_fusion
     src/status.cpp
-    src/mahony.cpp)
+    src/mahony.cpp
+    src/mekf.cpp)
 add_library(imu_fusion::imu_fusion ALIAS imu_fusion)
 target_include_directories(imu_fusion PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(imu_fusion PUBLIC cxx_std_20)
@@ -30,7 +31,8 @@ if(PROJECT_IS_TOP_LEVEL)
     enable_testing()
     add_executable(fusion_tests
         tests/test_math.cpp
-        tests/test_mahony.cpp)
+        tests/test_mahony.cpp
+        tests/test_mekf.cpp)
     target_link_libraries(fusion_tests PRIVATE imu_fusion Catch2::Catch2WithMain)
     target_include_directories(fusion_tests PRIVATE tests)
     target_compile_options(fusion_tests PRIVATE -Wall -Wextra -Wdouble-promotion)

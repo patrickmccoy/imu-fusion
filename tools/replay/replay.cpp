@@ -4,11 +4,14 @@
 //
 // LOG is the path of a decoded nucleo-imu-filter recording without its suffix: the tool reads
 // LOG_imu_cal.csv and LOG_mag_cal.csv (calibrated, body frame) and writes LOG_<filter>.csv with
-// one row per IMU sample: t_us, quaternion, roll/pitch/yaw in degrees, gyro bias in deg/s.
+// one row per IMU sample: t_us, quaternion, roll/pitch/yaw in degrees, gyro bias in deg/s, status,
+// then the filter's 1-sigma tilt, heading and z bias uncertainty (0 for Mahony).
 //
 // Options:
-//   --filter mahony        filter to run (only mahony so far)
+//   --filter mahony|mekf   filter to run
 //   --kp X --ki X --kp-mag X --ki-mag X   Mahony gains
+//   --gyro-noise X --bias-walk X --scale-noise X --accel-noise X --mag-noise X
+//   --mag-gate-sigma X --init-bias-sigma X   MEKF noise (rad, rad/s, as Mekf::Config)
 //   --mag-norm X           expected |m| in uT for the magnetometer gate (0 = no gate)
 //   --no-mag               ignore the magnetometer
 //   --out FILE             output path instead of LOG_<filter>.csv
@@ -27,6 +30,7 @@
 #include <vector>
 
 #include "fusion/attitude/mahony.hpp"
+#include "fusion/attitude/mekf.hpp"
 
 using namespace fusion;
 
@@ -78,15 +82,21 @@ struct Stats {
 };
 
 int usage() {
-    std::fprintf(stderr, "usage: fusion-replay [--filter mahony] [--kp X] [--ki X] [--kp-mag X] [--ki-mag X] "
-                         "[--mag-norm uT] [--no-mag] [--out FILE] LOG\n");
+    std::fprintf(stderr, "usage: fusion-replay [--filter mahony|mekf] [--kp X] [--ki X] [--kp-mag X] [--ki-mag X] "
+                         "[--gyro-noise X] [--bias-walk X] [--scale-noise X] [--accel-noise X] [--mag-noise X] "
+                         "[--init-bias-sigma X] "
+                         "[--mag-gate-sigma X] [--mag-norm uT] [--no-mag] [--out FILE] LOG\n");
     return 2;
 }
+
+template <AttitudeFilter F>
+int run(F& f, const std::vector<Row>& rows, const std::string& log, const std::string& out, bool use_mag);
 
 }  // namespace
 
 int main(int argc, char** argv) {
     Mahony::Config cfg;
+    Mekf::Config kcfg;
     std::string filter = "mahony", log, out;
     bool use_mag = true;
     for (int i = 1; i < argc; ++i) {
@@ -98,13 +108,20 @@ int main(int argc, char** argv) {
         else if (a == "--ki" && (v = next())) cfg.ki = std::strtof(v, nullptr);
         else if (a == "--kp-mag" && (v = next())) cfg.kp_mag = std::strtof(v, nullptr);
         else if (a == "--ki-mag" && (v = next())) cfg.ki_mag = std::strtof(v, nullptr);
-        else if (a == "--mag-norm" && (v = next())) cfg.mag_norm_uT = std::strtof(v, nullptr);
+        else if (a == "--gyro-noise" && (v = next())) kcfg.gyro_noise = std::strtof(v, nullptr);
+        else if (a == "--bias-walk" && (v = next())) kcfg.gyro_bias_walk = std::strtof(v, nullptr);
+        else if (a == "--scale-noise" && (v = next())) kcfg.gyro_scale_noise = std::strtof(v, nullptr);
+        else if (a == "--init-bias-sigma" && (v = next())) kcfg.init_bias_sigma = std::strtof(v, nullptr);
+        else if (a == "--accel-noise" && (v = next())) kcfg.accel_noise = std::strtof(v, nullptr);
+        else if (a == "--mag-noise" && (v = next())) kcfg.mag_heading_noise = std::strtof(v, nullptr);
+        else if (a == "--mag-gate-sigma" && (v = next())) kcfg.mag_innovation_gate = std::strtof(v, nullptr);
+        else if (a == "--mag-norm" && (v = next())) cfg.mag_norm_uT = kcfg.mag_norm_uT = std::strtof(v, nullptr);
         else if (a == "--out" && (v = next())) out = v;
         else if (a == "--no-mag") use_mag = false;
         else if (!a.empty() && a[0] != '-' && log.empty()) log = a;
         else return usage();
     }
-    if (log.empty() || filter != "mahony") {
+    if (log.empty() || (filter != "mahony" && filter != "mekf")) {
         return usage();
     }
     if (out.empty()) {
@@ -120,13 +137,24 @@ int main(int argc, char** argv) {
         return x.t_us != y.t_us ? x.t_us < y.t_us : (!x.is_mag && y.is_mag);
     });
 
+    if (filter == "mekf") {
+        Mekf f(kcfg);
+        return run(f, rows, log, out, use_mag);
+    }
     Mahony f(cfg);
+    return run(f, rows, log, out, use_mag);
+}
+
+namespace {
+
+template <AttitudeFilter F>
+int run(F& f, const std::vector<Row>& rows, const std::string& log, const std::string& out, bool use_mag) {
     std::FILE* o = std::fopen(out.c_str(), "w");
     if (!o) {
         std::fprintf(stderr, "cannot write %s\n", out.c_str());
         return 1;
     }
-    std::fprintf(o, "t_us,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,bias_x_dps,bias_y_dps,bias_z_dps,status\n");
+    std::fprintf(o, "t_us,qw,qx,qy,qz,roll_deg,pitch_deg,yaw_deg,bias_x_dps,bias_y_dps,bias_z_dps,status,tilt_sigma_deg,heading_sigma_deg,bias_sigma_z_dps\n");
 
     std::map<std::string, long> imu_status, mag_status;
     const uint32_t t_end = rows.empty() ? 0 : rows.back().t_us;
@@ -147,10 +175,11 @@ int main(int argc, char** argv) {
         imu_status[to_string(s)]++;
         const AttitudeState st = f.state();
         const Euler e = st.q_nb.to_euler();
-        std::fprintf(o, "%u,%.7f,%.7f,%.7f,%.7f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%s\n", r.t_us, st.q_nb.w, st.q_nb.x,
-                     st.q_nb.y, st.q_nb.z, e.roll * kRadToDeg, e.pitch * kRadToDeg, e.yaw * kRadToDeg,
-                     st.gyro_bias_rps.x * kRadToDeg, st.gyro_bias_rps.y * kRadToDeg, st.gyro_bias_rps.z * kRadToDeg,
-                     to_string(s));
+        std::fprintf(o, "%u,%.7f,%.7f,%.7f,%.7f,%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%s,%.4f,%.4f,%.5f\n", r.t_us,
+                     st.q_nb.w, st.q_nb.x, st.q_nb.y, st.q_nb.z, e.roll * kRadToDeg, e.pitch * kRadToDeg,
+                     e.yaw * kRadToDeg, st.gyro_bias_rps.x * kRadToDeg, st.gyro_bias_rps.y * kRadToDeg,
+                     st.gyro_bias_rps.z * kRadToDeg, to_string(s), st.tilt_sigma_rad * kRadToDeg,
+                     st.heading_sigma_rad * kRadToDeg, st.gyro_bias_sigma_rps.z * kRadToDeg);
         if (st.initialized && std::isnan(yaw_first) && st.heading_valid == use_mag) {
             yaw_first = e.yaw * kRadToDeg;
         }
@@ -177,3 +206,5 @@ int main(int argc, char** argv) {
     std::printf("  host time per IMU update: %.0f ns\n", imu_n ? update_ns / static_cast<double>(imu_n) : 0.0);
     return 0;
 }
+
+}  // namespace

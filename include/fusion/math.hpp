@@ -60,6 +60,48 @@ struct Mat3 {
         }
         return t;
     }
+    constexpr Mat3 operator*(const Mat3& o) const {
+        Mat3 p = zero();
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                p.m[r][c] = m[r][0] * o.m[0][c] + m[r][1] * o.m[1][c] + m[r][2] * o.m[2][c];
+            }
+        }
+        return p;
+    }
+    constexpr Mat3 operator+(const Mat3& o) const {
+        Mat3 p;
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                p.m[r][c] = m[r][c] + o.m[r][c];
+            }
+        }
+        return p;
+    }
+    constexpr Mat3 operator-(const Mat3& o) const { return *this + o * -1.0f; }
+    constexpr Mat3 operator*(float s) const {
+        Mat3 p;
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                p.m[r][c] = m[r][c] * s;
+            }
+        }
+        return p;
+    }
+    constexpr Vec3 row(int r) const { return {m[r][0], m[r][1], m[r][2]}; }
+
+    static constexpr Mat3 zero() { return {{{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}}}; }
+    static constexpr Mat3 diag(float a, float b, float c) {
+        return {{{a, 0.0f, 0.0f}, {0.0f, b, 0.0f}, {0.0f, 0.0f, c}}};
+    }
+    // skew(v) * u == cross(v, u)
+    static constexpr Mat3 skew(const Vec3& v) {
+        return {{{0.0f, -v.z, v.y}, {v.z, 0.0f, -v.x}, {-v.y, v.x, 0.0f}}};
+    }
+    // a * b^T
+    static constexpr Mat3 outer(const Vec3& a, const Vec3& b) {
+        return {{{a.x * b.x, a.x * b.y, a.x * b.z}, {a.y * b.x, a.y * b.y, a.y * b.z}, {a.z * b.x, a.z * b.y, a.z * b.z}}};
+    }
 };
 
 struct Euler {
@@ -101,6 +143,13 @@ struct Quat {
     }
     // Rotates v by the inverse: for q_nb, nav -> body.
     constexpr Vec3 rotate_inverse(const Vec3& v) const { return conjugate().rotate(v); }
+
+    // The rotation matrix of a unit quaternion: to_matrix() * v == rotate(v).
+    constexpr Mat3 to_matrix() const {
+        return {{{1.0f - 2.0f * (y * y + z * z), 2.0f * (x * y - w * z), 2.0f * (x * z + w * y)},
+                 {2.0f * (x * y + w * z), 1.0f - 2.0f * (x * x + z * z), 2.0f * (y * z - w * x)},
+                 {2.0f * (x * z - w * y), 2.0f * (y * z + w * x), 1.0f - 2.0f * (x * x + y * y)}}};
+    }
 
     // Rotation by the rotation vector r (axis * angle, rad). Exact for any angle.
     static Quat exp(const Vec3& r) {
