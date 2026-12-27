@@ -1,7 +1,7 @@
 # imu-fusion
 
-Attitude (and later altitude) estimation from 9-DoF IMU samples, in C++20 for a Cortex-M4F and the
-host alike.
+Attitude and altitude estimation from 9-DoF IMU and barometer samples, in C++20 for a Cortex-M4F
+and the host alike.
 
 ## Filters
 
@@ -15,7 +15,19 @@ return the same `AttitudeState`:
   updates in the Joseph form, an innovation gate that rejects magnetic disturbances, and 1σ tilt,
   heading and bias uncertainties in `AttitudeState`. About 45 µs per update on the same board.
 
-How they compare on recorded data: `docs/filter-results.md` in the firmware repo. Design: https://claude.ai/artifact/62ZP9DbpHviS4WkPcK8oR8. Consumed by the
+## Altitude
+
+- **VerticalKf** (`fusion/altitude/vertical_kf.hpp`): Kalman filter over height, vertical speed and
+  vertical accelerometer bias. Each IMU sample, rotated into the level frame by an attitude
+  filter's `q_nb` (use the MEKF), drives the prediction; each barometer reading (`BaroSample`,
+  converted to height with the hypsometric equation at the barometer's temperature) corrects it.
+  Readings far from the prediction are rejected unless the disagreement lasts 1 s, after which
+  height and speed are pulled back. An optional fourth state models slow room-pressure wander
+  (`baro_wander_m`, off by default). `AltitudeState` carries height, speed, bias and 1σ
+  uncertainties. About 1.7 KB of code on the Cortex-M4F.
+
+How they compare on recorded data: `docs/filter-results.md` (attitude) and
+`docs/altitude-results.md` (altitude) in the firmware repo. Design: https://claude.ai/artifact/62ZP9DbpHviS4WkPcK8oR8. Consumed by the
 `nucleo-imu-filter` firmware.
 
 Rules for library code: `float` only (built with `-Wdouble-promotion`), no heap, no exceptions or
@@ -48,13 +60,20 @@ uv run tools/scripts/plot.py ../nucleo-imu-filter/logs/ref_still_mahony.csv  # -
 MEKF's noise model (units as in `Mekf::Config`). `--no-mag` ignores the magnetometer. The output
 CSV ends with the filter's 1σ tilt, heading and z bias uncertainty (0 for Mahony).
 
+`--alt` also reads `<log>_baro.csv` and runs `VerticalKf` on the attitude filter's output, writing
+`<log>_alt.csv` (height, vertical speed, bias, barometer height, 1σ, status; `--alt-out` to rename).
+`--alt-accel-noise`, `--alt-bias-walk`, `--baro-noise`, `--baro-wander`, `--baro-tau`,
+`--baro-gate-sigma` set `VerticalKf::Config`; `--air-temp C` fixes the air temperature instead of
+using the barometer's.
+
 ## Layout
 
 | Path | Contents |
 | --- | --- |
 | `include/fusion/math.hpp` | `Vec3`, `Quat` (Hamilton, `q_nb`), `Mat3`, ZYX Euler |
-| `include/fusion/types.hpp` | `ImuSample`, `MagSample`, `AttitudeState`, `Status` |
+| `include/fusion/types.hpp` | `ImuSample`, `MagSample`, `BaroSample`, `AttitudeState`, `AltitudeState`, `Status` |
 | `include/fusion/attitude/` | `AttitudeFilter` concept, Mahony filter, MEKF |
+| `include/fusion/altitude/` | `VerticalKf` |
 | `src/` | Out-of-line implementations |
 | `tests/` | Catch2 tests; `sim.hpp` generates noisy IMU data from a known trajectory |
 | `tools/replay/` | `fusion-replay`: runs a filter over a log |

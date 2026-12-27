@@ -32,6 +32,24 @@ struct AttitudeState {
     Vec3 gyro_bias_sigma_rps;
 };
 
+struct BaroSample {
+    uint32_t t_us = 0;
+    float pressure_pa = 0.0f;
+    float temp_c = 15.0f;  // the barometer's own temperature, used as the air temperature
+};
+
+struct AltitudeState {
+    uint32_t t_us = 0;          // time of the last sample applied
+    float height_m = 0.0f;      // up, relative to where the filter started
+    float vz_mps = 0.0f;        // vertical speed, up positive
+    float accel_bias_mps2 = 0.0f;  // estimated vertical accelerometer bias (up)
+    float baro_error_m = 0.0f;  // estimated slow barometer error (room pressure wander)
+    float baro_height_m = 0.0f; // the last barometer reading as height, before fusion
+    float height_sigma_m = 0.0f;
+    float vz_sigma_mps = 0.0f;
+    bool initialized = false;   // reference pressure set from the first barometer samples
+};
+
 enum class Status : uint8_t {
     Ok,
     Initialized,     // first usable sample: attitude set from it, no propagation
