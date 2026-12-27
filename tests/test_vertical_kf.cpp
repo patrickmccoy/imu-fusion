@@ -40,8 +40,11 @@ struct VSim {
         const int n = static_cast<int>(seconds * rate_hz);
         float baro_phase = 0.0f;
         for (int i = 1; i <= n; ++i) {
-            const float t = t0 + static_cast<float>(i) * dt;
-            const auto t_us = static_cast<uint32_t>(t * 1e6f);
+            // Time in double, so long runs keep their resolution; the microsecond clock wraps
+            // like the board's.
+            const double td = static_cast<double>(t0) + static_cast<double>(i) / static_cast<double>(rate_hz);
+            const float t = static_cast<float>(td);
+            const auto t_us = static_cast<uint32_t>(static_cast<uint64_t>(td * 1e6));
             const float e = 1e-3f;  // numerical second derivative of h
             const float a_up = (h(t + e) - 2.0f * h(t) + h(t - e)) / (e * e);
             ImuSample s{t_us, {0.0f, 0.0f, -(a_up + fusion::kGravity) - accel_bias + accel_noise * n01(rng)}, {}};
@@ -149,6 +152,7 @@ TEST_CASE("separates slow barometer wander from height") {
     // so it can trust the accelerometer over the tens of seconds the wander takes.
     auto run = [](float wander_m) {
         VerticalKf::Config c;
+        c.rest_aware = false;  // the Gauss-Markov state on its own
         c.accel_noise = 0.002f;
         c.accel_bias_walk = 2e-5f;
         c.baro_wander_m = wander_m;
@@ -187,6 +191,84 @@ TEST_CASE("a brief pressure spike is gated, a lasting change accepted") {
     sim.run(kf, 11.2f, 20.0f);
     const auto s = kf.state();
     CHECK(s.height_m + s.baro_error_m == Catch::Approx(3.0f).margin(0.3f));
+    // At rest the jump goes to the reference, not the height.
+    CHECK(s.at_rest);
+    CHECK(std::abs(s.height_m) < 0.1f);
+}
+
+TEST_CASE("at rest, weather does not move the height") {
+    // Pressure falling as a front comes in: 8.6 m of pressure height an hour (about 1 hPa/h),
+    // plus the indoor wander seen on ref_baro_still. The board sits still for a night (8 h; the
+    // board left on a counter overnight read +71 m before this mode).
+    auto run = [](bool rest_aware) {
+        VerticalKf::Config c;
+        c.rest_aware = rest_aware;
+        VerticalKf kf(c);
+        VSim sim;
+        sim.wander = [](float t) { return 0.0024f * t + 0.5f * std::sin(2.0f * fusion::kPi * t / 90.0f); };
+        start(kf, sim);
+        float worst = 0.0f;
+        float worst_t = 0.0f;
+        sim.run(kf, 1.0f, 8.0f * 3600.0f, [&](float t, float) {
+            if (t > 5.0f && std::abs(kf.state().height_m) > worst) {
+                worst = std::abs(kf.state().height_m);
+                worst_t = t;
+            }
+        });
+        INFO("rest_aware " << rest_aware << ": worst " << worst << " m at " << worst_t << " s");
+        return worst;
+    };
+    CHECK(run(true) < 0.1f);    // 0.04 m
+    CHECK(run(false) > 60.0f);  // the barometer alone follows the weather: 69 m
+}
+
+TEST_CASE("rest-aware: a lift between still periods is measured while the weather drifts") {
+    VerticalKf kf;
+    VSim sim;
+    auto ramp = [](float t, float t0) {
+        if (t <= t0) return 0.0f;
+        if (t >= t0 + 2.0f) return 1.0f;
+        return 0.5f - 0.5f * std::cos(fusion::kPi * (t - t0) / 2.0f);
+    };
+    // Up at 60 s, down at 180 s; the pressure falls the whole time (0.01 m/s, a fast front).
+    sim.h = [&](float t) { return 0.914f * (ramp(t, 60.0f) - ramp(t, 180.0f)); };
+    sim.wander = [](float t) { return 0.01f * t; };
+    start(kf, sim);
+    float before = 0, top = 0, after = 0;
+    bool moved_rest = false;
+    sim.run(kf, 1.0f, 300.0f, [&](float t, float) {
+        const auto s = kf.state();
+        if (t > 60.3f && t < 61.7f && s.at_rest) moved_rest = true;
+        if (t > 59.0f && t < 59.5f) before = s.height_m;
+        if (t > 179.0f && t < 179.5f) top = s.height_m;
+        if (t > 299.0f) after = s.height_m;
+    });
+    CHECK_FALSE(moved_rest);  // the lift is seen as motion
+    CHECK(top - before == Catch::Approx(0.914f).margin(0.1f));
+    CHECK(after - top == Catch::Approx(-0.914f).margin(0.1f));
+    CHECK(std::abs(after - before) < 0.1f);  // 3 m of weather in between, not in the height
+}
+
+TEST_CASE("rest detection follows the gyro and accelerometer") {
+    VerticalKf kf;
+    VSim sim;
+    start(kf, sim);
+    sim.run(kf, 1.0f, 1.0f);
+    CHECK(kf.at_rest());
+    // A turn in place: no vertical motion, but rotation.
+    const uint32_t t0 = 2'000'000;
+    for (int i = 1; i <= 100; ++i) {
+        kf.update_imu(ImuSample{t0 + static_cast<uint32_t>(i) * 1778, {0, 0, -fusion::kGravity},
+                                {0, 0, 10.0f * fusion::kDegToRad}}, Quat::identity());
+    }
+    CHECK_FALSE(kf.at_rest());
+    CHECK_FALSE(kf.state().at_rest);
+    VerticalKf::Config c;
+    c.rest_aware = false;
+    VerticalKf off(c);
+    start(off, sim);
+    sim.run(off, 1.0f, 2.0f);
+    CHECK_FALSE(off.at_rest());
 }
 
 TEST_CASE("bad input and time steps are rejected") {
@@ -203,7 +285,11 @@ TEST_CASE("bad input and time steps are rejected") {
 }
 
 TEST_CASE("covariance stays symmetric and positive through a long run") {
-    VerticalKf kf;
+    // Slow, smooth motion with no rotation (0.09 m/s^2 at most): the IMU cannot tell it from rest,
+    // so this runs without rest detection. A real board carried by hand rotates and trips it.
+    VerticalKf::Config c;
+    c.rest_aware = false;
+    VerticalKf kf(c);
     VSim sim;
     sim.h = [](float t) { return 1.5f * std::sin(t / 4.0f); };
     start(kf, sim);

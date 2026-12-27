@@ -22,9 +22,18 @@ return the same `AttitudeState`:
   filter's `q_nb` (use the MEKF), drives the prediction; each barometer reading (`BaroSample`,
   converted to height with the hypsometric equation at the barometer's temperature) corrects it.
   Readings far from the prediction are rejected unless the disagreement lasts 1 s, after which
-  height and speed are pulled back. An optional fourth state models slow room-pressure wander
-  (`baro_wander_m`, off by default). `AltitudeState` carries height, speed, bias and 1σ
-  uncertainties. About 1.7 KB of code on the Cortex-M4F.
+  height and speed are pulled back. A fourth state is the barometer's error: the reference
+  pressure moving with weather, doors and ventilation.
+- **Rest-aware** (default, `rest_aware`): a barometer cannot tell weather from height, so a board
+  left still overnight followed the pressure by 70 m. The filter detects rest itself (gyro under
+  3°/s and |accel| within 0.2 m/s² of g for 0.3 s). At rest it applies a zero-velocity update,
+  which holds the height and learns the accelerometer bias, and lets the barometer error move,
+  so pressure changes go to the reference; while moving, pressure changes are height. Simulated
+  night of falling pressure: 0.04 m against 69 m. Its limit: smooth travel at constant speed with
+  no rotation (an elevator) looks like rest. Without it, `baro_wander_m` makes the barometer error
+  an optional Gauss-Markov process instead.
+- `AltitudeState` carries height, speed, bias, barometer error, at-rest and 1σ uncertainties.
+  About 2 KB of code on the Cortex-M4F.
 
 How they compare on recorded data: `docs/filter-results.md` (attitude) and
 `docs/altitude-results.md` (altitude) in the firmware repo. Design: https://claude.ai/artifact/62ZP9DbpHviS4WkPcK8oR8. Consumed by the
@@ -61,7 +70,8 @@ MEKF's noise model (units as in `Mekf::Config`). `--no-mag` ignores the magnetom
 CSV ends with the filter's 1σ tilt, heading and z bias uncertainty (0 for Mahony).
 
 `--alt` also reads `<log>_baro.csv` and runs `VerticalKf` on the attitude filter's output, writing
-`<log>_alt.csv` (height, vertical speed, bias, barometer height, 1σ, status; `--alt-out` to rename).
+`<log>_alt.csv` (height, vertical speed, bias, barometer height, 1σ, status, at rest; `--alt-out`
+to rename). `--no-rest` turns rest detection off.
 `--alt-accel-noise`, `--alt-bias-walk`, `--baro-noise`, `--baro-wander`, `--baro-tau`,
 `--baro-gate-sigma` set `VerticalKf::Config`; `--air-temp C` fixes the air temperature instead of
 using the barometer's.

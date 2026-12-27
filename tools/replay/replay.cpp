@@ -9,13 +9,14 @@
 //
 // With --alt, also reads LOG_baro.csv and runs the vertical Kalman filter on the attitude filter's
 // output, writing LOG_alt.csv: t_us, height, vertical speed, accel bias, barometer error,
-// barometer height, height and speed sigma, status of the last update.
+// barometer height, height and speed sigma, status of the last update, at rest (0/1).
 //
 // Options:
 //   --filter mahony|mekf   attitude filter to run
 //   --alt                  also run the vertical filter (see above)
 //   --alt-accel-noise X --alt-bias-walk X --baro-noise X --baro-wander X --baro-tau X
 //   --baro-gate-sigma X --air-temp C   VerticalKf::Config (air temp fixed instead of the barometer's)
+//   --no-rest              VerticalKf without rest detection (rest_aware = false)
 //   --alt-out FILE         output path instead of LOG_alt.csv
 //   --kp X --ki X --kp-mag X --ki-mag X   Mahony gains
 //   --gyro-noise X --bias-walk X --scale-noise X --accel-noise X --mag-noise X
@@ -103,7 +104,7 @@ int usage() {
                          "[--init-bias-sigma X] "
                          "[--mag-gate-sigma X] [--mag-norm uT] [--no-mag] [--out FILE] [--alt] "
                          "[--alt-accel-noise X] [--alt-bias-walk X] [--baro-noise X] [--baro-wander X] "
-                         "[--baro-tau X] [--baro-gate-sigma X] [--air-temp C] [--alt-out FILE] LOG\n");
+                         "[--baro-tau X] [--baro-gate-sigma X] [--air-temp C] [--no-rest] [--alt-out FILE] LOG\n");
     return 2;
 }
 
@@ -154,6 +155,7 @@ int main(int argc, char** argv) {
         else if (a == "--baro-gate-sigma" && (v = next())) acfg.baro_gate_sigma = std::strtof(v, nullptr);
         else if (a == "--air-temp" && (v = next())) acfg.air_temp_c = std::strtof(v, nullptr);
         else if (a == "--alt-out" && (v = next())) alt_out = v;
+        else if (a == "--no-rest") acfg.rest_aware = false;
         else if (!a.empty() && a[0] != '-' && log.empty()) log = a;
         else return usage();
     }
@@ -186,7 +188,8 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "cannot write %s\n", alt_out.c_str());
             return 1;
         }
-        std::fprintf(alt.out, "t_us,height_m,vz_mps,accel_bias_mps2,baro_error_m,baro_height_m,height_sigma_m,vz_sigma_mps,status\n");
+        std::fprintf(alt.out, "t_us,height_m,vz_mps,accel_bias_mps2,baro_error_m,baro_height_m,height_sigma_m,vz_sigma_mps,status,"
+                     "at_rest\n");
         altp = &alt;
     }
     int rc;
@@ -237,9 +240,9 @@ int run(F& f, const std::vector<Row>& rows, const std::string& log, const std::s
                 const Status bs = alt->kf.update_baro(BaroSample{r.t_us, r.p, r.temp});
                 const AltitudeState as = alt->kf.state();
                 if (as.initialized) {
-                    std::fprintf(alt->out, "%u,%.4f,%.4f,%.5f,%.4f,%.4f,%.4f,%.4f,baro-%s\n", r.t_us, as.height_m,
+                    std::fprintf(alt->out, "%u,%.4f,%.4f,%.5f,%.4f,%.4f,%.4f,%.4f,baro-%s,%d\n", r.t_us, as.height_m,
                                  as.vz_mps, as.accel_bias_mps2, as.baro_error_m, as.baro_height_m,
-                                 as.height_sigma_m, as.vz_sigma_mps, to_string(bs));
+                                 as.height_sigma_m, as.vz_sigma_mps, to_string(bs), as.at_rest ? 1 : 0);
                 }
             }
             continue;
@@ -260,9 +263,9 @@ int run(F& f, const std::vector<Row>& rows, const std::string& log, const std::s
             const AltitudeState as = alt->kf.state();
             // Every 5th IMU sample (112.5 Hz) keeps the file small.
             if (as.initialized && ++alt_rows % 5 == 0) {
-                std::fprintf(alt->out, "%u,%.4f,%.4f,%.5f,%.4f,%.4f,%.4f,%.4f,imu-%s\n", r.t_us, as.height_m,
+                std::fprintf(alt->out, "%u,%.4f,%.4f,%.5f,%.4f,%.4f,%.4f,%.4f,imu-%s,%d\n", r.t_us, as.height_m,
                              as.vz_mps, as.accel_bias_mps2, as.baro_error_m, as.baro_height_m,
-                             as.height_sigma_m, as.vz_sigma_mps, to_string(as_status));
+                             as.height_sigma_m, as.vz_sigma_mps, to_string(as_status), as.at_rest ? 1 : 0);
             }
         }
         const Euler e = st.q_nb.to_euler();

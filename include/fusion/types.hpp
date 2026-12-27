@@ -48,6 +48,7 @@ struct AltitudeState {
     float height_sigma_m = 0.0f;
     float vz_sigma_mps = 0.0f;
     bool initialized = false;   // reference pressure set from the first barometer samples
+    bool at_rest = false;       // rest detected: height held, pressure changes go to baro_error_m
 };
 
 enum class Status : uint8_t {

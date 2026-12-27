@@ -27,10 +27,51 @@ void VerticalKf::reset() {
     initialized_ = false;
     have_imu_t_ = false;
     rejecting_ = false;
+    at_rest_ = false;
+    have_moving_t_ = false;
+}
+
+void VerticalKf::detect_rest(const ImuSample& s) {
+    const float g = norm(s.gyro_rps) * kRadToDeg;
+    const float a = std::fabs(norm(s.accel_mps2) - cfg_.gravity);
+    if (!have_moving_t_ || g >= cfg_.rest_gyro_dps || a >= cfg_.rest_accel_mps2) {
+        have_moving_t_ = true;
+        last_moving_us_ = s.t_us;
+    }
+    at_rest_ = static_cast<float>(s.t_us - last_moving_us_) * 1e-6f >= cfg_.rest_window_s;
+}
+
+void VerticalKf::scalar_update(const float h[N], float y, float r) {
+    float PHt[N];
+    for (int i = 0; i < N; ++i) {
+        PHt[i] = 0.0f;
+        for (int j = 0; j < N; ++j) {
+            PHt[i] += P_[i][j] * h[j];
+        }
+    }
+    float S = r;
+    for (int i = 0; i < N; ++i) {
+        S += h[i] * PHt[i];
+    }
+    float K[N];
+    for (int i = 0; i < N; ++i) {
+        K[i] = PHt[i] / S;
+        x_[i] += K[i] * y;
+    }
+    // Joseph form expanded for a scalar measurement: P -= K w^T + w K^T - S K K^T, with w = P H^T.
+    for (int i = 0; i < N; ++i) {
+        for (int j = i; j < N; ++j) {
+            const float d = K[i] * PHt[j] + PHt[i] * K[j] - S * K[i] * K[j];
+            P_[i][j] -= d;
+            if (j != i) {
+                P_[j][i] = P_[i][j];
+            }
+        }
+    }
 }
 
 Status VerticalKf::update_imu(const ImuSample& s, const Quat& q_nb) {
-    if (!is_finite(s.accel_mps2) || !std::isfinite(q_nb.w)) {
+    if (!is_finite(s.accel_mps2) || !is_finite(s.gyro_rps) || !std::isfinite(q_nb.w)) {
         return Status::BadInput;
     }
     if (!initialized_) {
@@ -47,13 +88,26 @@ Status VerticalKf::update_imu(const ImuSample& s, const Quat& q_nb) {
         return Status::BadDt;
     }
     last_imu_us_ = last_t_us_ = s.t_us;
+    if (cfg_.rest_aware) {
+        detect_rest(s);
+    }
 
     // Specific force in NED; at rest it is (0, 0, -g). Up acceleration = -(f_down + g).
     const float a_up = -(q_nb.rotate(s.accel_mps2).z + cfg_.gravity) - x_[BA];
 
     x_[H] += x_[V] * dt + 0.5f * a_up * dt * dt;
     x_[V] += a_up * dt;
-    const float phi = cfg_.baro_wander_m > 0.0f ? std::exp(-dt / cfg_.baro_wander_tau_s) : 0.0f;
+    // bp: a random walk in rest-aware mode, else Gauss-Markov (or off).
+    float phi = 0.0f;
+    float q_bp = 0.0f;
+    if (cfg_.rest_aware) {
+        phi = 1.0f;
+        const float drift = at_rest_ ? cfg_.baro_drift_rest : cfg_.baro_drift_moving;
+        q_bp = drift * drift * dt;
+    } else if (cfg_.baro_wander_m > 0.0f) {
+        phi = std::exp(-dt / cfg_.baro_wander_tau_s);
+        q_bp = wander_var() * (1.0f - phi * phi);
+    }
     x_[BP] *= phi;
 
     // P = F P F^T + Q with F = [[1, dt, -dt^2/2, 0], [0, 1, -dt, 0], [0, 0, 1, 0], [0, 0, 0, phi]].
@@ -79,12 +133,19 @@ Status VerticalKf::update_imu(const ImuSample& s, const Quat& q_nb) {
     P_[V][H] += qa * dt * dt / 2.0f;
     P_[V][V] += qa * dt;
     P_[BA][BA] += cfg_.accel_bias_walk * cfg_.accel_bias_walk * dt;
-    P_[BP][BP] += wander_var() * (1.0f - phi * phi);
+    P_[BP][BP] += q_bp;
     for (int i = 0; i < N; ++i) {
         for (int j = i + 1; j < N; ++j) {
             const float m = 0.5f * (P_[i][j] + P_[j][i]);
             P_[i][j] = P_[j][i] = m;
         }
+    }
+
+    // At rest the board is not moving: v = 0.
+    if (at_rest_ && static_cast<float>(s.t_us - last_zupt_us_) * 1e-6f >= cfg_.zupt_interval_s) {
+        last_zupt_us_ = s.t_us;
+        const float h[N] = {0.0f, 1.0f, 0.0f, 0.0f};
+        scalar_update(h, -x_[V], cfg_.zupt_noise_mps * cfg_.zupt_noise_mps);
     }
     return Status::Ok;
 }
@@ -109,7 +170,7 @@ Status VerticalKf::update_baro(const BaroSample& s) {
         P_[BA][BA] = cfg_.init_bias_sigma * cfg_.init_bias_sigma;
         // h starts at 0 by definition, so the start-up wander sits in bp: they are fully
         // anti-correlated until the accelerometer separates them.
-        P_[BP][BP] = wander_var();
+        P_[BP][BP] = cfg_.rest_aware ? 0.0f : wander_var();
         initialized_ = true;
         last_t_us_ = s.t_us;
         return Status::Initialized;
@@ -140,33 +201,25 @@ Status VerticalKf::update_baro(const BaroSample& s) {
         // rejection time, so the speed is corrected too and the drift does not simply resume.
         // The bias may have learned the false acceleration: reopen its uncertainty so it can
         // relearn quickly once the cause is gone.
-        const float vel = y / cfg_.baro_reject_reset_s;
-        P_[H][H] += y * y;
-        P_[V][V] += vel * vel;
-        const float b2 = cfg_.init_bias_sigma * cfg_.init_bias_sigma;
-        if (P_[BA][BA] < b2) {
-            P_[BA][BA] = b2;
+        // At rest the board cannot have moved: the reference pressure did, so only bp opens.
+        if (at_rest_) {
+            P_[BP][BP] += y * y;
+        } else {
+            const float vel = y / cfg_.baro_reject_reset_s;
+            P_[H][H] += y * y;
+            P_[V][V] += vel * vel;
+            const float b2 = cfg_.init_bias_sigma * cfg_.init_bias_sigma;
+            if (P_[BA][BA] < b2) {
+                P_[BA][BA] = b2;
+            }
         }
         rejecting_ = false;
         return update_baro(s);
     }
     rejecting_ = false;
 
-    float K[N];
-    for (int i = 0; i < N; ++i) {
-        K[i] = PHt[i] / S;
-        x_[i] += K[i] * y;
-    }
-    // Joseph form expanded for a scalar measurement: P -= K w^T + w K^T - S K K^T, with w = P H^T.
-    for (int i = 0; i < N; ++i) {
-        for (int j = i; j < N; ++j) {
-            const float d = K[i] * PHt[j] + PHt[i] * K[j] - S * K[i] * K[j];
-            P_[i][j] -= d;
-            if (j != i) {
-                P_[j][i] = P_[i][j];
-            }
-        }
-    }
+    const float hrow[N] = {1.0f, 0.0f, 0.0f, 1.0f};
+    scalar_update(hrow, y, r);
     last_t_us_ = s.t_us;
     return Status::Ok;
 }
@@ -182,6 +235,7 @@ AltitudeState VerticalKf::state() const {
     a.height_sigma_m = std::sqrt(P_[H][H] > 0.0f ? P_[H][H] : 0.0f);
     a.vz_sigma_mps = std::sqrt(P_[V][V] > 0.0f ? P_[V][V] : 0.0f);
     a.initialized = initialized_;
+    a.at_rest = at_rest_;
     return a;
 }
 
