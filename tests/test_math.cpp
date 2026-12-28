@@ -65,3 +65,19 @@ TEST_CASE("Mat3 helpers agree with the vector operations") {
     REQUIRE(norm(Mat3::outer(v, w) * v - v * dot(w, v)) < 1e-5f);
     REQUIRE(norm((r - r) * v) == 0.0f);
 }
+
+TEST_CASE("degenerate quaternions and compound assignment") {
+    // A zero quaternion has no rotation to normalise: identity, not NaN.
+    const Quat z = Quat{0, 0, 0, 0}.normalized();
+    REQUIRE(z.w == 1.0f);
+    REQUIRE(z.x == 0.0f);
+    const Quat n = Quat{std::nanf(""), 0, 0, 0}.normalized();
+    REQUIRE(n.w == 1.0f);
+    Vec3 v{1, 2, 3};
+    v -= Vec3{1, 1, 1};
+    require_vec(v, Vec3{0, 1, 2});
+    v += Vec3{1, 1, 1};
+    require_vec(v, Vec3{1, 2, 3});
+    // exp of a zero rotation is the identity.
+    REQUIRE(Quat::exp(Vec3{}).w == 1.0f);
+}

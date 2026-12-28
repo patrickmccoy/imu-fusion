@@ -150,6 +150,13 @@ Status Mahony::update_mag(const MagSample& s) {
         return Status::BadDt;
     }
 
+    // With the field nearly vertical in this attitude its horizontal part is mostly noise and
+    // tilt error, yet the correction below has full strength in its direction: skip it (as the
+    // MEKF does).
+    const Vec3 m_n = st_.q_nb.rotate(m);
+    if (std::sqrt(m_n.x * m_n.x + m_n.y * m_n.y) < 0.1f * norm(m)) {
+        return Status::Gated;
+    }
     const Vec3 error = heading_error_body(m);
     learn_bias(error, cfg_.ki_mag, dt);
     st_.q_nb = (st_.q_nb * Quat::exp(error * (cfg_.kp_mag * dt))).normalized();

@@ -304,8 +304,11 @@ TEST_CASE("covariance stays symmetric and positive through a long run") {
 
 TEST_CASE("recovers when a tilt error leaks gravity into the vertical") {
     // The attitude filter is 15 degrees off for 8 s (as Mahony can be after a hard swing): the
-    // filter sees 0.33 m/s^2 of false vertical acceleration while the board sits still.
-    VerticalKf kf;
+    // filter sees 0.33 m/s^2 of false vertical acceleration while the board sits still. Without
+    // rest detection (which would hold the height), as while the board is carried.
+    VerticalKf::Config cfg;
+    cfg.rest_aware = false;
+    VerticalKf kf(cfg);
     VSim sim;
     start(kf, sim);
     sim.run(kf, 1.0f, 10.0f);
@@ -332,4 +335,87 @@ TEST_CASE("recovers when a tilt error leaks gravity into the vertical") {
     sim.run(kf, 19.0f, 30.0f);
     CHECK(std::abs(kf.state().height_m) < 0.2f);
     CHECK(std::abs(kf.state().vz_mps) < 0.12f);
+}
+
+TEST_CASE("rest-aware: a tilt error while held still is absorbed without moving the height") {
+    VerticalKf kf;
+    VSim sim;
+    start(kf, sim);
+    sim.run(kf, 1.0f, 10.0f);
+    const Quat wrong = Quat::exp(fusion::Vec3{15.0f * fusion::kDegToRad, 0.0f, 0.0f});
+    std::mt19937 rng{3};
+    std::normal_distribution<float> n01{0.0f, 1.0f};
+    const float dt = 1.0f / 562.5f;
+    float phase = 0.0f;
+    float worst = 0.0f;
+    for (int i = 1; i <= static_cast<int>(8.0f * 562.5f); ++i) {
+        const float t = 11.0f + static_cast<float>(i) * dt;
+        const auto t_us = static_cast<uint32_t>(t * 1e6f);
+        kf.update_imu(ImuSample{t_us, {0.0f, 0.0f, -fusion::kGravity + 0.023f * n01(rng)}, {}}, wrong);
+        phase += 50.0f * dt;
+        if (phase >= 1.0f) {
+            phase -= 1.0f;
+            kf.update_baro(BaroSample{t_us, height_to_pressure(0.2f * n01(rng)), kTemp});
+        }
+        worst = std::max(worst, std::abs(kf.state().height_m));
+    }
+    CHECK(kf.state().at_rest);
+    CHECK(worst < 0.1f);  // the zero-velocity update holds it; the bias takes the false acceleration
+}
+
+TEST_CASE("a lasting disagreement while moving pulls height and speed to the barometer") {
+    // The board turns slowly in place (rest detection sees motion) while the barometer jumps 2 m
+    // and stays: after baro_reject_reset_s the reading is accepted into the height.
+    VerticalKf kf;
+    VSim sim;
+    start(kf, sim);
+    sim.run(kf, 1.0f, 5.0f);
+    std::mt19937 rng{5};
+    std::normal_distribution<float> n01{0.0f, 1.0f};
+    const float dt = 1.0f / 562.5f;
+    float phase = 0.0f;
+    bool gated = false;
+    for (int i = 1; i <= static_cast<int>(6.0f * 562.5f); ++i) {
+        const float t = 6.0f + static_cast<float>(i) * dt;
+        const auto t_us = static_cast<uint32_t>(t * 1e6f);
+        kf.update_imu(ImuSample{t_us, {0.0f, 0.0f, -fusion::kGravity + 0.023f * n01(rng)},
+                                {0.0f, 0.0f, 20.0f * fusion::kDegToRad}}, Quat::identity());
+        phase += 50.0f * dt;
+        if (phase >= 1.0f) {
+            phase -= 1.0f;
+            gated |= kf.update_baro(BaroSample{t_us, height_to_pressure(2.0f + 0.2f * n01(rng)), kTemp}) ==
+                     Status::Gated;
+        }
+    }
+    CHECK(gated);  // at first
+    CHECK_FALSE(kf.state().at_rest);
+    CHECK(kf.state().height_m == Catch::Approx(2.0f).margin(0.3f));
+}
+
+TEST_CASE("reset, config and a fixed air temperature") {
+    VerticalKf::Config c;
+    c.air_temp_c = 40.0f;  // the barometer says 23 C; the filter is told to use 40 C
+    VerticalKf kf(c);
+    CHECK(kf.config().air_temp_c == 40.0f);
+    VSim sim;
+    sim.h = [](float t) {  // a smooth 2 s lift of 1 m at 5 s
+        if (t <= 5.0f) return 0.0f;
+        if (t >= 7.0f) return 1.0f;
+        return 0.5f - 0.5f * std::cos(fusion::kPi * (t - 5.0f) / 2.0f);
+    };
+    start(kf, sim);
+    sim.run(kf, 1.0f, 25.0f);
+    // Warmer air: the same pressure drop reads as more height (40 C against the true 23 C).
+    const float expected = (40.0f + 273.15f) / (23.0f + 273.15f);
+    CHECK(kf.state().baro_height_m == Catch::Approx(expected).margin(0.6f));
+    CHECK(kf.state().height_m == Catch::Approx(expected).margin(0.15f));
+
+    kf.reset();
+    CHECK_FALSE(kf.state().initialized);
+    CHECK_FALSE(kf.state().at_rest);
+    CHECK(kf.state().height_m == 0.0f);
+    CHECK(kf.update_imu(ImuSample{30'000'000, {0, 0, -fusion::kGravity}, {}}, Quat::identity()) ==
+          Status::NotInitialized);
+    VerticalKf d;
+    CHECK(d.config().rest_aware);
 }

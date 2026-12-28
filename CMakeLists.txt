@@ -16,10 +16,24 @@ target_compile_options(imu_fusion PRIVATE -Wall -Wextra -Wshadow -Wconversion -W
 # downloads Catch2.
 if(PROJECT_IS_TOP_LEVEL)
     option(FUSION_SANITIZE "Build tests with AddressSanitizer and UBSan" OFF)
+    option(FUSION_COVERAGE "Build with source-based coverage (Clang)" OFF)
+    option(FUSION_WERROR "Treat the library's warnings as errors" OFF)
     set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+    # The library target already exists, so these go on it explicitly as well as on everything
+    # defined below.
     if(FUSION_SANITIZE)
-        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+        set(_flags -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+        add_compile_options(${_flags})
+        target_compile_options(imu_fusion PRIVATE ${_flags})
         add_link_options(-fsanitize=address,undefined)
+    endif()
+    if(FUSION_COVERAGE)
+        add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
+        target_compile_options(imu_fusion PRIVATE -fprofile-instr-generate -fcoverage-mapping)
+        add_link_options(-fprofile-instr-generate)
+    endif()
+    if(FUSION_WERROR)
+        target_compile_options(imu_fusion PRIVATE -Werror)
     endif()
 
     include(FetchContent)
@@ -32,6 +46,7 @@ if(PROJECT_IS_TOP_LEVEL)
     enable_testing()
     add_executable(fusion_tests
         tests/test_math.cpp
+        tests/test_attitude_common.cpp
         tests/test_mahony.cpp
         tests/test_mekf.cpp
         tests/test_vertical_kf.cpp)

@@ -49,9 +49,21 @@ RTTI, no I/O or globals, each filter owns its state. SI units, NED navigation fr
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build && ./build/fusion_tests
 cmake -S . -B build-asan -G Ninja -DFUSION_SANITIZE=ON && cmake --build build-asan && ./build-asan/fusion_tests
+tools/ci/coverage.sh        # Clang source-based coverage; fails below 95 % of lines; HTML in build-cov/html
+tools/ci/check_arm.sh       # compiles the library for the Cortex-M4F with the firmware's flags, -Werror
 ```
 
-Catch2 is fetched only when this is the top-level project.
+Catch2 is fetched only when this is the top-level project. `-DFUSION_WERROR=ON` makes the
+library's warnings errors.
+
+The tests run each filter on a simulator (`tests/sim.hpp`: a known trajectory with the ICM-20948's
+measured noise) and check accuracy, bias estimation, start-up, reset, gating and rejected input;
+`test_attitude_common.cpp` runs the shared behaviour against both attitude filters. Coverage is
+99 % of lines and 90 % of branches.
+
+**CI** (`.github/workflows/ci.yml`, on pushes to `main` and on pull requests): the tests with GCC
+and Clang (library warnings as errors), the tests under AddressSanitizer and UBSan, coverage
+(summary on the run page, HTML as an artifact) and the Cortex-M4F build.
 
 ## Replay a recorded log
 
