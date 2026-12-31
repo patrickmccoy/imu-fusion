@@ -1,5 +1,7 @@
 # imu-fusion
 
+[![CI](https://github.com/patrickmccoy/imu-fusion/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/patrickmccoy/imu-fusion/actions/workflows/ci.yml)
+
 Attitude and altitude estimation from 9-DoF IMU and barometer samples, in C++20 for a Cortex-M4F
 and the host alike.
 
