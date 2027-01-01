@@ -195,6 +195,74 @@ TEST_CASE("MEKF: a lasting disagreement is accepted after mag_reject_reset_s") {
     REQUIRE(covariance_ok(f));
 }
 
+TEST_CASE("MEKF: one odd sample after a pause can't reopen the heading") {
+    // What the phase 3 axes log did: rejections start while the board tips over, the field then
+    // fails the norm gate for 6 s (no heading evaluated), and the first sample back is 110 deg off.
+    // A 5 s timer counting through the pause reopened on that one sample and snapped the heading
+    // 110 deg the wrong way; a run of rejections now restarts after the pause.
+    sim::Imu imu(sim::Config{}, Quat::from_euler(Euler{0, 0, 40 * kDps}));
+    Mekf f(cfg48());
+    run(f, imu, 20.0f, 0.0f);
+    const MagHook hook = [](float t, const MagSample& m, const Quat& truth) {
+        if (t < 1.0f) {
+            return turned_field(60.0f, 0.0f, 1.0f)(t, m, truth);       // disagreeing: rejected
+        }
+        if (t < 7.0f) {
+            return MagSample{m.t_us, m.mag_uT * 2.0f};                 // outside the norm gate
+        }
+        if (t < 7.02f) {
+            return turned_field(110.0f, 7.0f, 7.02f)(t, m, truth);     // one odd sample
+        }
+        return m;
+    };
+    const RunResult r = run(f, imu, 12.0f, 0.0f, still, still, hook);
+    INFO("max error " << r.max_error_deg);
+    REQUIRE(r.max_error_deg < 2.0f);
+}
+
+TEST_CASE("MEKF: disagreement that varies from sample to sample doesn't reopen the heading") {
+    // Motion or a changing disturbance, not drift: each sample is turned a different way, +-40 deg.
+    // The old timer reopened after 5 s on whichever sample came next.
+    sim::Imu imu(sim::Config{}, Quat::from_euler(Euler{0, 0, 40 * kDps}));
+    Mekf f(cfg48());
+    run(f, imu, 20.0f, 0.0f);
+    int k = 0;
+    const MagHook hook = [&k](float t, const MagSample& m, const Quat& truth) {
+        ++k;
+        const float deg = (k % 2 ? 40.0f : -40.0f) * (1.0f + 0.5f * std::sin(static_cast<float>(k)));
+        return turned_field(deg, 0.0f, 8.0f)(t, m, truth);
+    };
+    const RunResult r = run(f, imu, 10.0f, 0.0f, still, still, hook);
+    INFO("max error " << r.max_error_deg);
+    REQUIRE(r.max_error_deg < 2.0f);
+}
+
+TEST_CASE("MEKF: turning makes the accelerometer count for less") {
+    // Turning moves the sensor, so the accelerometer feels centripetal and tangential
+    // acceleration even when |a| is near 1 g. From the same settled state, one sample whose
+    // gravity direction is 5 deg off moves the tilt far less when taken at 3 rad/s than at rest.
+    // (In the phase 3 freeform log this kept the heading within 11 deg of Mahony's, 95th
+    // percentile, where it had drifted 65 deg off.)
+    float moved[2];
+    for (int i = 0; i < 2; ++i) {
+        sim::Imu imu(sim::Config{});
+        Mekf f(cfg48());
+        run(f, imu, 10.0f, 0.0f);
+        const Quat before = f.state().q_nb;
+        const float rate = i == 0 ? 0.0f : 3.0f;
+        const float off = 5.0f * kDps;
+        const ImuSample s{f.state().t_us + 1778,
+                          Vec3{kGravity * std::sin(off), 0, -kGravity * std::cos(off)}, Vec3{0, 0, rate}};
+        REQUIRE(f.update_imu(s) == Status::Ok);
+        const Vec3 d0 = before.rotate_inverse(Vec3{0, 0, 1});
+        const Vec3 d1 = f.state().q_nb.rotate_inverse(Vec3{0, 0, 1});
+        moved[i] = std::asin(std::fmin(1.0f, norm(cross(d0, d1)))) * kRadToDeg;  // exact for small angles
+    }
+    INFO("tilt moved at rest " << moved[0] << " deg, turning " << moved[1] << " deg");
+    REQUIRE(moved[0] > 0.0f);
+    REQUIRE(moved[1] < 0.1f * moved[0]);
+}
+
 TEST_CASE("MEKF: rejected samples leave the state unchanged") {
     sim::Imu imu(sim::Config{});
     Mekf f(cfg48());

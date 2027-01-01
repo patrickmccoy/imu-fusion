@@ -9,11 +9,16 @@
 //   - Propagation at the IMU rate integrates the bias-corrected gyro exactly, and grows the
 //     covariance by the gyro noise (angle random walk) and the bias random walk.
 //   - Accelerometer: the measured gravity direction, as three scalar updates. Used while |a| is
-//     within accel_gate of 1 g, with its noise inflated by how far |a| is from g.
+//     within accel_gate of 1 g, with its noise inflated by how far |a| is from g and by the
+//     rotation rate (turning moves the sensor, so it feels centripetal and tangential acceleration
+//     even when |a| happens to be near 1 g).
 //   - Magnetometer: heading only, one scalar update, so the dip angle and field distortion never
 //     tilt the estimate. An update whose innovation is more than mag_innovation_gate standard
-//     deviations from the prediction is rejected; if they keep disagreeing for mag_reject_reset_s,
-//     the heading variance is reopened so the magnetometer can pull the estimate back.
+//     deviations from the prediction is rejected. If the rejected samples keep disagreeing by about
+//     the same amount (within mag_reject_spread) for mag_reject_reset_s, the estimate has drifted:
+//     the heading variance is reopened and the filter pulled to their average disagreement. A run
+//     of rejections restarts when the samples disagree among themselves (motion, not drift) or
+//     stop arriving for mag_reject_gap_s, so one odd sample after a pause can't reopen it.
 // Every update uses the Joseph form, P = (I - K H) P (I - K H)^T + K R K^T (expanded element by
 // element, see scalar_update), which keeps P symmetric and positive definite in float arithmetic.
 //
@@ -43,9 +48,17 @@ public:
         float gyro_scale_noise = 0.03f;   // 1/sqrt(Hz): adds (this * |omega|)^2 to gyro_noise^2
         // Measurement noise.
         float accel_noise = 0.03f;        // gravity direction, rad (unit vector), at |a| = g
+        // Added to the gravity direction's noise per rad/s of rotation. Without it, the fast hand
+        // motion in the phase 3 reference logs put the heading ~65 deg off for seconds (accelerometer
+        // updates during turns, taken while the scale-noise term had widened the attitude
+        // uncertainty); 0.2 keeps it within 11 deg (95th percentile) of Mahony's there.
+        float accel_rate_noise = 0.2f;    // rad per rad/s
         float mag_heading_noise = 0.05f;  // heading, rad (~3 deg): sensor noise plus local distortion
         float mag_innovation_gate = 3.0f; // reject heading updates further than this many sigma off
-        float mag_reject_reset_s = 5.0f;  // reopen the heading variance after this long rejected
+        float mag_reject_reset_s = 5.0f;  // reopen the heading after this long consistently rejected
+        float mag_reject_spread = 0.2f;   // rad (~11 deg): how closely rejected samples must agree
+        float mag_reject_gap_s = 0.5f;    // a run of rejections restarts after a longer gap
+        uint8_t mag_reject_min_samples = 10;
         // Gates and limits, as Mahony.
         float accel_gate = 0.15f;      // use the accelerometer while ||a| - g| <= gate * g
         float mag_norm_uT = 0.0f;      // expected |m| (calibrated field); 0 disables the gate
@@ -97,7 +110,14 @@ private:
     Mat3 p11_ = Mat3::zero();  // attitude error
     Mat3 p12_ = Mat3::zero();  // attitude error x bias
     Mat3 p22_ = Mat3::zero();  // bias
+    // The current run of rejected magnetometer samples: when it started, its last sample, and the
+    // sums of sin and cos of their innovations (their circular mean and spread).
+    void start_reject_run(uint32_t t_us);
     uint32_t mag_reject_since_us_ = 0;
+    uint32_t mag_reject_last_us_ = 0;
+    float mag_reject_sin_ = 0.0f;
+    float mag_reject_cos_ = 0.0f;
+    uint16_t mag_reject_n_ = 0;
     bool mag_rejecting_ = false;
     Vec3 accel_init_sum_;
     uint8_t accel_init_n_ = 0;

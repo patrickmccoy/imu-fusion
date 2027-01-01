@@ -20,7 +20,7 @@
 //   --alt-out FILE         output path instead of LOG_alt.csv
 //   --kp X --ki X --kp-mag X --ki-mag X   Mahony gains
 //   --gyro-noise X --bias-walk X --scale-noise X --accel-noise X --mag-noise X
-//   --mag-gate-sigma X --init-bias-sigma X   MEKF noise (rad, rad/s, as Mekf::Config)
+//   --mag-gate-sigma X --init-bias-sigma X --accel-rate-noise X   MEKF noise (rad, rad/s, as Mekf::Config)
 //   --mag-norm X           expected |m| in uT for the magnetometer gate (0 = no gate)
 //   --no-mag               ignore the magnetometer
 //   --out FILE             output path instead of LOG_<filter>.csv
@@ -101,7 +101,7 @@ struct Stats {
 int usage() {
     std::fprintf(stderr, "usage: fusion-replay [--filter mahony|mekf] [--kp X] [--ki X] [--kp-mag X] [--ki-mag X] "
                          "[--gyro-noise X] [--bias-walk X] [--scale-noise X] [--accel-noise X] [--mag-noise X] "
-                         "[--init-bias-sigma X] "
+                         "[--init-bias-sigma X] [--accel-rate-noise X] "
                          "[--mag-gate-sigma X] [--mag-norm uT] [--no-mag] [--out FILE] [--alt] "
                          "[--alt-accel-noise X] [--alt-bias-walk X] [--baro-noise X] [--baro-wander X] "
                          "[--baro-tau X] [--baro-gate-sigma X] [--air-temp C] [--no-rest] [--alt-out FILE] LOG\n");
@@ -138,6 +138,7 @@ int main(int argc, char** argv) {
         else if (a == "--ki-mag" && (v = next())) cfg.ki_mag = std::strtof(v, nullptr);
         else if (a == "--gyro-noise" && (v = next())) kcfg.gyro_noise = std::strtof(v, nullptr);
         else if (a == "--bias-walk" && (v = next())) kcfg.gyro_bias_walk = std::strtof(v, nullptr);
+        else if (a == "--accel-rate-noise" && (v = next())) kcfg.accel_rate_noise = std::strtof(v, nullptr);
         else if (a == "--scale-noise" && (v = next())) kcfg.gyro_scale_noise = std::strtof(v, nullptr);
         else if (a == "--init-bias-sigma" && (v = next())) kcfg.init_bias_sigma = std::strtof(v, nullptr);
         else if (a == "--accel-noise" && (v = next())) kcfg.accel_noise = std::strtof(v, nullptr);

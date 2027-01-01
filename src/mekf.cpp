@@ -59,6 +59,13 @@ void Mekf::init_from_accel(const Vec3& a) {
     mag_rejecting_ = false;
 }
 
+void Mekf::start_reject_run(uint32_t t_us) {
+    mag_rejecting_ = true;
+    mag_reject_since_us_ = t_us;
+    mag_reject_sin_ = mag_reject_cos_ = 0.0f;
+    mag_reject_n_ = 0;
+}
+
 void Mekf::set_heading_variance(float var) {
     // In nav axes, zero the heading row and column (and its correlation with the bias), then
     // put var on the diagonal.
@@ -206,7 +213,8 @@ Status Mekf::update_imu(const ImuSample& s) {
         // predicted(true) = predicted + predicted x d_theta, so H = [predicted]x.
         const Mat3 h = Mat3::skew(predicted);
         const float rel = a_err / kGravity;  // linear acceleration makes the direction less reliable
-        const float r = cfg_.accel_noise * cfg_.accel_noise + rel * rel;
+        const float turn = cfg_.accel_rate_noise * norm(s.gyro_rps - st_.gyro_bias_rps);  // and so does turning
+        const float r = cfg_.accel_noise * cfg_.accel_noise + rel * rel + turn * turn;
         Correction dx{};
         scalar_update(h.row(0), y.x, r, dx);
         scalar_update(h.row(1), y.y, r, dx);
@@ -247,22 +255,40 @@ Status Mekf::update_mag(const MagSample& s) {
     if (std::sqrt(hx * hx + hy * hy) < 0.1f * mn) {
         return Status::Gated;  // field nearly vertical in this attitude: no heading information
     }
-    const float y = -std::atan2(hy, hx);
+    float y = -std::atan2(hy, hx);
     // A body-axis error d_theta turns the heading by (R d_theta).z: H = third row of R.
     const Vec3 h = st_.q_nb.to_matrix().row(2);
     const float r = cfg_.mag_heading_noise * cfg_.mag_heading_noise;
     const float s_var = dot(h, p11_ * h) + r;
     const float gate = cfg_.mag_innovation_gate;
     if (gate > 0.0f && y * y > gate * gate * s_var) {
-        if (!mag_rejecting_) {
-            mag_rejecting_ = true;
-            mag_reject_since_us_ = s.t_us;
+        if (!mag_rejecting_ || static_cast<float>(s.t_us - mag_reject_last_us_) * 1e-6f > cfg_.mag_reject_gap_s) {
+            start_reject_run(s.t_us);
         }
-        if (static_cast<float>(s.t_us - mag_reject_since_us_) * 1e-6f < cfg_.mag_reject_reset_s) {
+        mag_reject_last_us_ = s.t_us;
+        mag_reject_sin_ += std::sin(y);
+        mag_reject_cos_ += std::cos(y);
+        ++mag_reject_n_;
+        if (static_cast<float>(s.t_us - mag_reject_since_us_) * 1e-6f < cfg_.mag_reject_reset_s ||
+            mag_reject_n_ < cfg_.mag_reject_min_samples) {
             return Status::Gated;
         }
-        // Disagreeing for too long: the estimate has probably drifted. Reopen the heading
-        // variance to the size of the disagreement and let this sample pull it back.
+        // Circular mean and spread of the run's innovations: R = |mean unit vector|, and the
+        // spread sqrt(-2 ln R) is within mag_reject_spread when R >= exp(-spread^2 / 2).
+        const float n = static_cast<float>(mag_reject_n_);
+        const float rbar = std::sqrt(mag_reject_sin_ * mag_reject_sin_ + mag_reject_cos_ * mag_reject_cos_) / n;
+        if (rbar < std::exp(-0.5f * cfg_.mag_reject_spread * cfg_.mag_reject_spread)) {
+            // Disagreeing, but not consistently: motion or disturbance, not drift. Start over.
+            start_reject_run(s.t_us);
+            mag_reject_last_us_ = s.t_us;
+            mag_reject_sin_ = std::sin(y);
+            mag_reject_cos_ = std::cos(y);
+            mag_reject_n_ = 1;
+            return Status::Gated;
+        }
+        // Disagreeing by the same amount for mag_reject_reset_s: the estimate has drifted. Reopen
+        // the heading variance to the size of the disagreement and pull it to the run's mean.
+        y = std::atan2(mag_reject_sin_, mag_reject_cos_);
         set_heading_variance(y * y);
     }
     mag_rejecting_ = false;
